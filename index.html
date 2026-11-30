@@ -147,6 +147,22 @@ V.push(
   style:function(){return{radius:6,color:'#fff',weight:2,fillColor:'#0a8f4e',fillOpacity:1};},
   pop:function(p){return '<h5>'+esc(p.Site_name)+'</h5><table><tr><td>Type</td><td>'+esc(p.Site_type)+'</td></tr><tr><td>Emptied</td><td>'+esc(p.Presumed_date_of_depopulation)+'</td></tr><tr><td>Domesday</td><td>'+esc(p.Domesday_reference)+'</td></tr></table>'+esc(String(p.Description||'').slice(0,300))+'<div style="color:#56666d;margin-top:4px">Position from 1968 grid reference, may be out. &copy; University of Hull (CC BY-NC-SA)</div>';}}
 );
+function ymd(s){s=String(s||'');return /^\d{8}$/.test(s)?s.slice(6)+'/'+s.slice(4,6)+'/'+s.slice(0,4):s;}
+function farmPop(scheme){return function(p){return '<h5>'+esc(/unavailable/i.test(String(p.CUSTNAME||''))?'Name withheld':(String(p.CUSTNAME||'').trim()||'Holder not named'))+'</h5><table><tr><td>Town</td><td>'+esc(p.TOWN)+'</td></tr><tr><td>Scheme</td><td>'+esc(p.SCHEME||scheme)+'</td></tr><tr><td>Runs to</td><td>'+esc(ymd(p.ENDDATE))+'</td></tr><tr><td>Area</td><td>'+esc(p.GROSSAR?Math.round(p.GROSSAR)+' ha':p.ARUAGR?Math.round(p.ARUAGR)+' ha':'')+'</td></tr></table><div style="margin-top:6px">Holder of a farm stewardship agreement over this land, from Natural England open data. Usually the farmer, who may be a tenant. Details can be out of date. Some agreements restrict detecting, so ask.</div>';};}
+V.push(
+ {id:'es',n:'Who farms it: Environmental Stewardship holders',u:NE+'Environmental_Stewardship_Scheme_Agreements_England_2024/FeatureServer/0',f:'CUSTNAME,TOWN,SCHEME,ENDDATE,GROSSAR',z:12,max:2000,pane:'land',on:false,
+  style:function(){return{color:'#00796b',weight:2,fillColor:'#00796b',fillOpacity:.1};},pop:farmPop('Environmental Stewardship')},
+ {id:'cs',n:'Who farms it: Countryside Stewardship holders',u:NE+'Countryside_Stewardship_Scheme_Agreements/FeatureServer/0',f:'CUSTNAME,TOWN,SCHEME,ENDDATE,ARUAGR',z:12,max:1000,pane:'land',on:false,
+  style:function(){return{color:'#00796b',weight:2,dashArray:'5 4',fillColor:'#00796b',fillOpacity:.1};},pop:farmPop('Countryside Stewardship')},
+ {id:'fe',n:'Forestry England land',u:'https://services2.arcgis.com/mHXjwgl3OARRqqD4/arcgis/rest/services/Forestry_England_Ownership_2024_/FeatureServer/0',f:'title,legal_status_st',z:10,max:1000,pane:'limits',on:false,
+  style:function(){return{color:'#33691e',weight:1.5,fillColor:'#33691e',fillOpacity:.25};},
+  pop:function(p){return '<h5>'+esc(tc(p.title))+'</h5><div class="no">Forestry England. Detecting needs their permission, which is rarely given.</div><table><tr><td>Held as</td><td>'+esc(p.legal_status_st)+'</td></tr></table>';}}
+);
+function gInRing(x,y,r){var c=false;for(var i=0,j=r.length-1;i<r.length;j=i++){var a=r[i],k=r[j];if((a[1]>y)!==(k[1]>y)&&x<(k[0]-a[0])*(y-a[1])/(k[1]-a[1])+a[0])c=!c;}return c;}
+function gPolys(g){return !g?[]:g.type==='Polygon'?[g.coordinates]:g.type==='MultiPolygon'?g.coordinates:[];}
+function gInGeom(x,y,g){return gPolys(g).some(function(rings){if(!rings[0]||!gInRing(x,y,rings[0]))return false;for(var h=1;h<rings.length;h++){if(gInRing(x,y,rings[h]))return false;}return true;});}
+function gAreaHa(g){var m=111320,t=0;gPolys(g).forEach(function(rings){rings.forEach(function(r,ri){var k=m*Math.cos(r[0][1]*Math.PI/180),a=0;for(var i=0,j=r.length-1;i<r.length;j=i++)a+=(r[j][0]*k)*(r[i][1]*m)-(r[i][0]*k)*(r[j][1]*m);t+=(ri?-1:1)*Math.abs(a/2);});});return t/10000;}
+function holderAt(lat,lon){var out='';['es','cs'].forEach(function(id){if(out)return;var v=vById(id),fs=(v.feats&&v.feats.length?v.feats:v.gFeats)||[];for(var i=0;i<fs.length;i++){if(gInGeom(lon,lat,fs[i].geometry)){var p=fs[i].properties;if(/unavailable/i.test(String(p.CUSTNAME||'')))continue;out=String(p.CUSTNAME||'').trim()+(p.TOWN?', '+p.TOWN:'');break;}}});return out;}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 function tc(s){return s?String(s).toLowerCase().replace(/(^|[\s\/(-])([a-z])/g,function(m,a,b){return a+b.toUpperCase();}):'';}
 function link(u,t){return u&&/^https?:/.test(u)?'<div style="margin-top:6px"><a target="_blank" rel="noopener" href="'+esc(u)+'">'+t+'</a></div>':'';}
@@ -200,6 +216,8 @@ function status(){
   });
   if(map.hasLayer(OSM.layer)){dbg.osm=OSM.state+':'+OSM.feats.length;
     parts.push('OpenStreetMap sites: '+(OSM.state==='zoom'?'zoom in to '+OSM.z:OSM.state==='loading'?'loading':OSM.state==='err'?'not available just now':OSM.feats.length));}
+  if(typeof TB!=='undefined'&&map.hasLayer(TB.layer)){dbg.tb=TB.state+':'+TB.feats.length;
+    parts.push('Land Registry titles: '+(TB.state==='zoom'?'zoom in to '+TB.z:TB.state==='loading'?'loading':TB.state==='err'?'not available just now':TB.feats.length+(TB.more?'+ (zoom in for all)':'')));}
   if(typeof GS!=='undefined'&&map.hasLayer(GS.layer)){dbg.gs=GS.state+':'+GS.n;
     parts.unshift('Good spots: '+(GS.state==='zoom'?'zoom in to '+GS.z:GS.state==='loading'?'working it out':GS.n+' squares'+(GS.miss?' (some data missing, try again)':'')));}
   document.getElementById('msg').textContent=parts.join(' · ');
@@ -244,6 +262,37 @@ function osmLoad(){
   }).catch(function(e){if(tok===OSM.tok){OSM.state='err';status();}});
 }
 OSM.layer.addTo(map);
+
+/* ---------- Land Registry title boundaries (planning.data.gov.uk) ---------- */
+var TB={z:15,state:'',feats:[],box:null,tok:0,more:false};
+function tbPop(ft){
+  var g=ft.geometry,ha=gAreaHa(g),n=0,best='';
+  (GS.cells||[]).forEach(function(c){if(gInGeom(c.lon,c.lat,g)){n++;if(!best&&c.holder)best=c.holder;}});
+  if(!best){var b=L.geoJSON(ft).getBounds().getCenter();best=holderAt(b.lat,b.lng);}
+  var h='<h5>Registered freehold title</h5><table><tr><td>Land Registry ID</td><td>'+esc(ft.properties.reference)+'</td></tr><tr><td>Area</td><td>'+(ha>=1?ha.toFixed(1)+' ha ('+(ha*2.471).toFixed(0)+' acres)':Math.round(ha*10000)+' m²')+'</td></tr>';
+  h+='<tr><td>Good spots inside</td><td>'+(map.hasLayer(GS.layer)&&GS.state==='ok'?n+' squares':'switch on Good spots to count')+'</td></tr>';
+  h+='<tr><td>Farmed by</td><td>'+(best?esc(best)+' (stewardship agreement holder)':'not named in open data')+'</td></tr></table>';
+  return h+'<div style="margin-top:6px">The owner&rsquo;s name is on the title register, which HM Land Registry sells for about &pound;7. Find this plot on their map search.</div>'+link('https://search-property-information.service.gov.uk/','HM Land Registry search')+'<div style="color:#56666d;margin-top:4px">Boundary: HM Land Registry INSPIRE polygons. Land with no outline is unregistered or leasehold only.</div>';
+}
+TB.layer=L.geoJSON(null,{pane:'land',renderer:canvas,style:function(){return{color:'#0050b3',weight:1.5,fillColor:'#0050b3',fillOpacity:.04};},onEachFeature:function(ft,l){l.bindPopup(function(){return tbPop(ft);},{maxWidth:270});}});
+function tbLoad(){
+  if(!map.hasLayer(TB.layer))return;
+  var z=map.getZoom();
+  if(z<TB.z){TB.layer.clearLayers();TB.feats=[];TB.box=null;TB.state='zoom';TB.tok++;status();return;}
+  var b=map.getBounds();if(TB.box&&TB.box.contains(b)&&TB.state==='ok')return;
+  var p=b.pad(0.15),tok=++TB.tok,w=p.getWest().toFixed(5),s=p.getSouth().toFixed(5),e=p.getEast().toFixed(5),n=p.getNorth().toFixed(5);
+  var wkt='POLYGON(('+w+' '+s+','+e+' '+s+','+e+' '+n+','+w+' '+n+','+w+' '+s+'))',feats=[];
+  TB.state='loading';status();
+  function page(u,k){return fetch(u).then(function(r){if(!r.ok)throw new Error('HTTP');return r.json();}).then(function(j){
+    if(tok!==TB.tok)return false;feats=feats.concat(j.features||[]);
+    if(j.links&&j.links.next&&k<5)return page(j.links.next,k+1);TB.more=!!(j.links&&j.links.next);return true;});}
+  page('https://www.planning.data.gov.uk/entity.geojson?dataset=title-boundary&geometry_relation=intersects&limit=500&geometry='+encodeURIComponent(wkt),0).then(function(ok){
+    if(!ok)return;TB.feats=feats;TB.box=p;TB.state='ok';TB.layer.clearLayers();TB.layer.addData({type:'FeatureCollection',features:feats});
+    TB.layer.eachLayer(function(l){l.bringToBack();});GS.layer.eachLayer(function(l){l.bringToBack();});status();
+  }).catch(function(){if(tok===TB.tok){TB.state='err';status();}});
+}
+map.on('moveend',tbLoad);
+map.on('overlayadd',function(e){if(e.layer===TB.layer){TB.box=null;tbLoad();}});
 
 /* ---------- Good spots: scored from the layers above ---------- */
 var GS={layer:L.layerGroup(),tok:0,state:'',n:0,z:13,miss:0,timer:null};
@@ -296,7 +345,7 @@ function gsRun(){
   if(z<GS.z){GS.layer.clearLayers();GS.state='zoom';GS.tok++;status();return;}
   var b=map.getBounds(),tok=++GS.tok,q=b.pad(0.35),miss=0;
   GS.state='loading';status();
-  var ids=['sm','bf','nt','sssi','crow','alc','aim','hf','dmv'];
+  var ids=['sm','bf','nt','sssi','crow','alc','aim','hf','dmv','es','cs','fe'];
   var jobs=ids.map(function(id){return arcGet(vById(id),q,z).catch(function(){miss++;return [];});});
   jobs.push(osmGet(q).catch(function(){miss++;return [];}));
   Promise.all(jobs).then(function(r){
@@ -309,7 +358,7 @@ function gsDraw(b,z,D){
   var size=z>=15?100:z===14?150:200;
   var lat0=b.getSouth(),lon0=b.getWest(),mLat=111320,mLon=111320*Math.cos(b.getCenter().lat*Math.PI/180);
   var dLat=size/mLat,dLon=size/mLon,ny=Math.ceil((b.getNorth()-lat0)/dLat),nx=Math.ceil((b.getEast()-lon0)/dLon),N=nx*ny;
-  var excl=new Uint8Array(N),grade=new Uint8Array(N);
+  var excl=new Uint8Array(N),grade=new Uint8Array(N),holder=new Array(N);
   function inRing(x,y,r){var c=false;for(var i=0,j=r.length-1;i<r.length;j=i++){var a=r[i],k=r[j];if((a[1]>y)!==(k[1]>y)&&x<(k[0]-a[0])*(y-a[1])/(k[1]-a[1])+a[0])c=!c;}return c;}
   function polys(g){return !g?[]:g.type==='Polygon'?[g.coordinates]:g.type==='MultiPolygon'?g.coordinates:[];}
   function paint(g,fn,edges){
@@ -321,7 +370,8 @@ function gsDraw(b,z,D){
         if(!inRing(cx,cy,o))continue;var hole=false;for(var h=1;h<rings.length;h++){if(inRing(cx,cy,rings[h])){hole=true;break;}}
         if(!hole)fn(iy*nx+ix);}});
   }
-  [['sm',1],['bf',2],['nt',3],['sssi',4],['crow',5]].forEach(function(e){D[e[0]].forEach(function(ft){paint(ft.geometry,function(i){if(!excl[i])excl[i]=e[1];},true);});});
+  ['cs','es'].forEach(function(id){D[id].forEach(function(ft){var p=ft.properties,nm=String(p.CUSTNAME||'').trim();if(!nm||/unavailable/i.test(nm))return;nm+=(p.TOWN?', '+p.TOWN:'');paint(ft.geometry,function(i){holder[i]=nm;},false);});});
+  [['sm',1],['bf',2],['nt',3],['sssi',4],['crow',5],['fe',6]].forEach(function(e){D[e[0]].forEach(function(ft){paint(ft.geometry,function(i){if(!excl[i])excl[i]=e[1];},true);});});
   D.alc.forEach(function(ft){var a=String(ft.properties.ALC_GRADE||''),m=a.match(/Grade (\d)/),g=m?+m[1]:9;paint(ft.geometry,function(i){grade[i]=g;},false);});
   var dist={};GW.forEach(function(c){dist[c.k]=new Float32Array(N).fill(1e9);});
   function pts(g,out){
@@ -348,27 +398,33 @@ function gsDraw(b,z,D){
     var s=0;GW.forEach(function(c){var d=dist[c.k][i];if(d<c.s*3)s+=c.w*Math.exp(-d/c.s);});s*=mult;if(s>=2)cells.push([i,s]);}
   if(cells.length>3500){cells.sort(function(a,b){return b[1]-a[1];});cells=cells.slice(0,3500);}
   GS.layer.clearLayers();GS.n=cells.length;
+  var ask={};GS.cells=cells.map(function(c){var i=c[0],ix=i%nx,iy=(i-ix)/nx,o={lat:lat0+(iy+.5)*dLat,lon:lon0+(ix+.5)*dLon,s:c[1],holder:holder[i]||''};
+    var k=o.holder||'';if(k){var a=ask[k]||(ask[k]={name:k,n:0,s:0,pts:[]});a.n++;a.s+=o.s;a.pts.push([o.lat,o.lon]);}return o;});
+  GS.ask=Object.keys(ask).map(function(k){return ask[k];}).sort(function(a,b){return b.s-a.s;});
+  GS.unnamed=GS.cells.filter(function(c){return !c.holder;}).length;
   cells.forEach(function(c){var i=c[0],s=c[1],ix=i%nx,iy=(i-ix)/nx,band=s>=5?3:s>=3.5?2:1;
     var r=L.rectangle([[lat0+iy*dLat,lon0+ix*dLon],[lat0+(iy+1)*dLat,lon0+(ix+1)*dLon]],{renderer:canvas,stroke:band===3,color:'#8a6d00',weight:1,fillColor:'#ffe600',fillOpacity:band===3?.7:band===2?.5:.3});
     r.bindPopup(function(){var why=[];GW.forEach(function(k){var d=dist[k.k][i];if(d<k.s*3)why.push([k.w*Math.exp(-d/k.s),k.n+' about '+(d<50?'under 50':Math.round(d/10)*10)+' m away']);});
       why.sort(function(a,b){return b[0]-a[0];});var g=grade[i];
       var h='<h5>'+(band===3?'Very promising':band===2?'Promising':'Worth a look')+'</h5><table>';
       why.forEach(function(w){h+='<tr><td>Near</td><td>'+esc(w[1])+'</td></tr>';});
+      h+='<tr><td>Farmed by</td><td>'+(holder[i]?esc(holder[i])+' (stewardship agreement holder)':'not named in open data')+'</td></tr>';
       h+='<tr><td>Land</td><td>'+(g>=1&&g<=5?'Farmland grade '+g+(g<=3?' (ploughable)':' (poorer)'):'Grade not mapped')+'</td></tr></table>';
       if(dist.sm[i]<300)h+='<div class="no" style="margin-top:6px">A scheduled monument is close. Stay outside its boundary.</div>';
-      return h+'<div style="margin-top:6px">Not on any no-go layer on this map. You still need the landowner&rsquo;s written permission.</div>';},{maxWidth:260});
+      return h+'<div style="margin-top:6px">Not on any no-go layer on this map. You still need the landowner&rsquo;s written permission.'+(holder[i]?'':' For the owner, switch on Land Registry titles at zoom 15 and tap the plot.')+'</div>';},{maxWidth:260});
     r.addTo(GS.layer);r.bringToBack();});
 }
 function gsKick(){clearTimeout(GS.timer);GS.timer=setTimeout(gsRun,500);}
 map.on('moveend',gsKick);
 map.on('overlayadd',function(e){if(e.layer===GS.layer)gsRun();});
-if(TEST)GS.layer.addTo(map);
+if(TEST){GS.layer.addTo(map);TB.layer.addTo(map);}
 
 /* ---------- other overlays ---------- */
 var ring=L.circle(HOME,{radius:80467,color:'#17242b',weight:2,dashArray:'8 6',fill:false,interactive:false});
 var finds=L.layerGroup();
 var overlays={};
 overlays['Good spots: promising and not ruled out (zoom 13+)']=GS.layer;
+overlays['Land Registry title boundaries (zoom 15+)']=TB.layer;
 V.slice(0,2).forEach(function(v){overlays[v.n]=v.layer;});
 overlays['Old map on top: OS six-inch (1888-1913)']=six;
 overlays['Old map on top: OS 25-inch (1890s-1910s)']=t25;
@@ -395,9 +451,9 @@ var Legend=L.Control.extend({options:{position:'topleft'},onAdd:function(){
   h+='<div class="row"><i class="sw" style="background:#e08a00;border-radius:50%;border:2px solid #fff;outline:1px solid #999"></i>Hillfort</div>';
   h+='<div class="row"><i class="sw" style="background:#0a8f4e;border-radius:50%;border:2px solid #fff;outline:1px solid #999"></i>Deserted medieval village</div>';
   h+='<div class="row"><i class="sw" style="background:#5b1fa3;opacity:.4"></i>Registered battlefield</div>';
-  h+='<div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap"><button id="loc">Where am I</button><button id="csv">Load finds file</button><button id="key">OS key</button><button id="gnd">Ground here</button><button id="good">Good spots</button></div>';
+  h+='<div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap"><button id="loc">Where am I</button><button id="csv">Load finds file</button><button id="key">OS key</button><button id="gnd">Ground here</button><button id="good">Good spots</button><button id="ask">Who to ask</button></div>';
   h+='<input id="file" type="file" accept=".csv,text/csv" hidden>';
-  h+='<small>Blank ground is not proof of nothing. Switch on &ldquo;Where aerial mapping has been done&rdquo; to see what was surveyed. Good spots are squares near recorded sites and Roman roads, on farmland, and off every no-go layer here. They are a guide, not permission. Tap any shape for its record. For rock and soil, press Ground here then tap the map, or long-press any spot.</small></details>';
+  h+='<small>Blank ground is not proof of nothing. Switch on &ldquo;Where aerial mapping has been done&rdquo; to see what was surveyed. Who to ask lists named farm agreement holders on the good spots in view. Good spots are squares near recorded sites and Roman roads, on farmland, and off every no-go layer here. They are a guide, not permission. Tap any shape for its record. For rock and soil, press Ground here then tap the map, or long-press any spot.</small></details>';
   d.innerHTML=h;L.DomEvent.disableClickPropagation(d);L.DomEvent.disableScrollPropagation(d);return d;}});
 map.addControl(new Legend());
 document.querySelectorAll('input[data-p]').forEach(function(cb){cb.addEventListener('change',function(){
@@ -415,6 +471,26 @@ document.getElementById('key').addEventListener('click',function(){
 });
 var goodBtn=document.getElementById('good');
 goodBtn.addEventListener('click',function(){if(map.hasLayer(GS.layer)){map.removeLayer(GS.layer);goodBtn.style.background='#fff';status();}else{GS.layer.addTo(map);goodBtn.style.background='#ffe600';gsRun();}});
+/* who to ask: named holders ranked by how much good ground they farm in view */
+document.getElementById('ask').addEventListener('click',function(){
+  if(!map.hasLayer(GS.layer)){GS.layer.addTo(map);goodBtn.style.background='#ffe600';gsRun();}
+  var old=document.getElementById('askbox');if(old)old.remove();
+  var box=document.createElement('div');box.id='askbox';box.className='panel';box.style.cssText='position:absolute;z-index:2000;left:50%;top:12%;transform:translateX(-50%);max-width:340px;width:88%;max-height:70%;overflow:auto';
+  document.body.appendChild(box);
+  function fill(){
+    if(!document.body.contains(box))return;
+    if(GS.state==='zoom'){box.innerHTML='<h4>Who to ask</h4>Zoom in to level 13 or closer first.<div class="row"><button id="askx">Close</button></div>';}
+    else if(GS.state!=='ok'){box.innerHTML='<h4>Who to ask</h4>Working it out&hellip;';setTimeout(fill,700);return;}
+    else{var h='<h4>Who to ask in this view</h4><small>Named holders of farm stewardship agreements, ranked by how much promising ground they farm here. Tap a name to go there.</small>';
+      if(!GS.ask.length)h+='<div style="margin:8px 0">No named holders on the good spots in view.</div>';
+      GS.ask.slice(0,15).forEach(function(a,i){h+='<div class="row"><button data-a="'+i+'" style="flex:1;text-align:left">'+esc(a.name)+'<br><small>'+a.n+' good squares</small></button></div>';});
+      h+='<div style="margin:8px 0"><small>'+GS.unnamed+' good squares have no named holder. For those, switch on Land Registry title boundaries at zoom 15, tap the plot and buy the title register (about &pound;7) for the owner&rsquo;s name.</small></div><div class="row"><button id="askx">Close</button></div>';
+      box.innerHTML=h;
+      box.querySelectorAll('button[data-a]').forEach(function(b){b.onclick=function(){var a=GS.ask[+b.getAttribute('data-a')];box.remove();map.fitBounds(a.pts,{maxZoom:15,padding:[40,40]});};});}
+    var x=document.getElementById('askx');if(x)x.onclick=function(){box.remove();};
+  }
+  fill();
+});
 /* ground query: rock and soil at a point, from the British Geological Survey */
 var gmode=false,gbtn=document.getElementById('gnd');
 gbtn.addEventListener('click',function(){gmode=!gmode;gbtn.style.background=gmode?'#ffe08a':'#fff';document.getElementById('msg').textContent=gmode?'Tap the map to read the rock and soil at that spot.':'';});
