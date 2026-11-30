@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Detecting Research Map</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+html,body{height:100%;margin:0;font:14px/1.35 -apple-system,"Segoe UI",Helvetica,Arial,sans-serif;color:#17242b}
+#map{position:absolute;inset:0;background:#dfe5e1}
+#bar{position:absolute;left:0;right:0;bottom:0;z-index:1000;background:rgba(255,255,255,.94);border-top:1px solid #b9c4c0;padding:6px 10px;font-size:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#bar b{font-variant-numeric:tabular-nums}
+#msg{flex:1;min-width:140px;color:#44555c}
+#bar label{display:flex;align-items:center;gap:6px;white-space:nowrap}
+#bar input[type=range]{width:110px}
+.panel{background:rgba(255,255,255,.96);border-radius:6px;box-shadow:0 1px 5px rgba(0,0,0,.35);padding:8px 10px;max-width:250px;font-size:12px}
+.panel h4{margin:0 0 6px;font-size:13px}
+.panel .row{display:flex;align-items:center;gap:6px;margin:3px 0}
+.sw{width:14px;height:14px;border-radius:3px;display:inline-block;flex:none;border:1px solid rgba(0,0,0,.35)}
+.panel button,.btn{font:inherit;padding:6px 9px;border:1px solid #8b9a96;border-radius:5px;background:#fff;cursor:pointer}
+.panel details summary{cursor:pointer;font-weight:600}
+.panel small{color:#56666d}
+.leaflet-control-layers{font-size:13px;max-height:70vh;overflow:auto}
+.leaflet-control-layers label{margin:3px 0}
+.leaflet-popup-content{font-size:13px;margin:10px 12px}
+.leaflet-popup-content h5{margin:0 0 4px;font-size:14px}
+.leaflet-popup-content table{border-collapse:collapse}
+.leaflet-popup-content td{padding:1px 6px 1px 0;vertical-align:top}
+.leaflet-popup-content td:first-child{color:#56666d}
+.no{color:#b3001f;font-weight:600}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="bar">
+  <span>Zoom <b id="z"></b></span>
+  <span id="msg"></span>
+  <label>Overlay strength <input id="op" type="range" min="10" max="100" value="70"></label>
+  <span id="dbg" hidden></span>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+"use strict";
+var HOME=[51.319,-0.559];
+var TEST=/[?&]test/.test(location.search);
+var start=(location.hash.match(/^#(-?[\d.]+),(-?[\d.]+),(\d+)/)||[]).slice(1).map(Number);
+var map=L.map('map',{center:start.length?[start[0],start[1]]:[51.3035,-0.5235],zoom:start.length?start[2]:15,maxZoom:19,zoomControl:true});
+var canvas=L.canvas({padding:0.4});
+['land','limits','arch','mon'].forEach(function(p,i){map.createPane(p).style.zIndex=410+i*10;});
+map.createPane('old').style.zIndex=300;
+map.createPane('lidar').style.zIndex=310;
+map.createPane('geo').style.zIndex=320;
+
+/* ---------- base maps ---------- */
+var NLS='https://mapseries-tilesets.s3.amazonaws.com/';
+var nlsAttr='Historic maps: <a href="https://maps.nls.uk/">National Library of Scotland</a>';
+var base={
+ 'Topographic with contours (OpenTopoMap)':L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',{maxNativeZoom:17,maxZoom:19,attribution:'&copy; OpenStreetMap contributors, SRTM | OpenTopoMap (CC-BY-SA)'}),
+ 'OpenStreetMap':L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxNativeZoom:19,maxZoom:19,attribution:'&copy; OpenStreetMap contributors'}),
+ 'Ordnance Survey 1:25,000 (1937-61)':L.tileLayer(NLS+'os/25000/{z}/{x}/{y}.png',{tms:true,maxNativeZoom:16,maxZoom:19,attribution:nlsAttr}),
+ 'Ordnance Survey six-inch (1888-1913)':L.tileLayer(NLS+'os/6inchsecond/{z}/{x}/{y}.png',{maxNativeZoom:17,maxZoom:19,attribution:nlsAttr}),
+ 'Aerial photo (Esri)':L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxNativeZoom:19,maxZoom:19,attribution:'Imagery &copy; Esri, Maxar'})
+};
+var osKey='';try{osKey=localStorage.getItem('osKey')||'';}catch(e){}
+if(osKey){base['Ordnance Survey Outdoor (your key)']=L.tileLayer('https://api.os.uk/maps/raster/v1/zxy/Outdoor_3857/{z}/{x}/{y}.png?key='+encodeURIComponent(osKey),{maxNativeZoom:16,maxZoom:19,attribution:'Contains OS data &copy; Crown copyright'});}
+base['Topographic with contours (OpenTopoMap)'].addTo(map);
+
+/* ---------- raster overlays ---------- */
+var raster=[];
+function ov(l){raster.push(l);return l;}
+var six=ov(L.tileLayer(NLS+'os/6inchsecond/{z}/{x}/{y}.png',{pane:'old',maxNativeZoom:17,maxZoom:19,opacity:.7,attribution:nlsAttr}));
+var counties={surrey:[51.07,-0.85,51.47,0.06],hampshire:[50.57,-1.96,51.39,-0.72],sussex:[50.72,-0.96,51.17,0.87],berkshire:[51.32,-1.72,51.80,-0.52],oxford:[51.45,-1.72,52.17,-0.86],buckingham:[51.47,-1.15,52.21,-0.47],hertfordshire:[51.59,-0.75,52.09,0.20],kent:[50.90,0.0,51.49,1.46],middlesex:[51.38,-0.52,51.69,0.0],wiltshire:[50.94,-2.37,51.71,-1.48]};
+var t25=L.layerGroup(Object.keys(counties).map(function(c){var b=counties[c];return ov(L.tileLayer(NLS+'25_inch/'+c+'/{z}/{x}/{y}.png',{pane:'old',bounds:[[b[0],b[1]],[b[2],b[3]]],minZoom:13,maxNativeZoom:18,maxZoom:19,opacity:.7,attribution:nlsAttr}));}));
+var lidar=ov(L.tileLayer.wms('https://environment.data.gov.uk/spatialdata/lidar-composite-digital-terrain-model-dtm-1m/wms',{pane:'lidar',layers:'Lidar_Composite_Hillshade_DTM_1m',format:'image/png',transparent:true,version:'1.1.1',opacity:.7,maxZoom:19,attribution:'LiDAR &copy; Environment Agency (OGL)'}));
+var BGS='https://map.bgs.ac.uk/arcgis/services/BGS_Detailed_Geology/MapServer/WMSServer',UKSO='https://map.bgs.ac.uk/arcgis/services/UKSO/UKSO_BGS/MapServer/WMSServer';
+var bgsAttr='Contains British Geological Survey materials &copy; UKRI';
+function wms(u,l,a,o){return ov(L.tileLayer.wms(u,Object.assign({pane:'geo',layers:l,format:'image/png',transparent:true,version:'1.1.1',opacity:.7,maxZoom:19,attribution:a},o||{})));}
+var geoS=wms(BGS,'BGS.50k.Superficial.deposits',bgsAttr,{minZoom:13});
+var geoB=wms(BGS,'BGS.50k.Bedrock',bgsAttr,{minZoom:13});
+var soilT=wms(UKSO,'Parent.Material.Soil.texture.simple.1km,Parent.Material.Soil.texture.simple',bgsAttr);
+var soilL=wms(UKSO,'Parent.Material.Parent.calcareous.content.1km,Parent.Material.Parent.calcareous.content',bgsAttr);
+var soilP=wms('https://catalogue.ceh.ac.uk/maps/6372b558-ba64-4fbe-8766-019e01535b37','SO.SoilTheme.pH','Soil pH &copy; UKCEH Countryside Survey');
+document.getElementById('op').addEventListener('input',function(){var v=this.value/100;raster.forEach(function(l){l.setOpacity(v);});});
+
+/* ---------- live vector overlays from official open data ---------- */
+var HE='https://services-eu1.arcgis.com/ZOdPfBS3aqqDYPUQ/arcgis/rest/services/';
+var NE='https://services.arcgis.com/JJzESW51TqeY9uat/arcgis/rest/services/';
+var PERIODS=[
+ {k:'pre',n:'Prehistoric / Bronze Age',c:'#8a4b12',on:true,t:/NEOLITHIC|BRONZE|PREHISTORIC|MESOLITHIC|PALAEOLITHIC/},
+ {k:'ia',n:'Iron Age',c:'#e08a00',on:true,t:/IRON AGE/},
+ {k:'ro',n:'Roman',c:'#d4002a',on:true,t:/ROMAN/},
+ {k:'em',n:'Early medieval (Saxon)',c:'#1d5fd1',on:true,t:/EARLY MEDIEVAL/},
+ {k:'med',n:'Medieval',c:'#0a8f4e',on:true,t:/MEDIEVAL/},
+ {k:'pm',n:'Post-medieval and modern',c:'#7a7f86',on:false,t:/POST MEDIEVAL|MODERN|CENTURY|WORLD WAR|VICTORIAN|GEORGIAN|TUDOR|STUART/},
+ {k:'un',n:'Date uncertain',c:'#7b2fbf',on:true,t:/./}
+];
+function periodOf(p){
+  p=(p||'').toUpperCase();
+  if(!p)return PERIODS[6];
+  var hit=null;
+  if(PERIODS[2].t.test(p))hit=PERIODS[2];
+  else if(PERIODS[1].t.test(p))hit=PERIODS[1];
+  else if(PERIODS[3].t.test(p))hit=PERIODS[3];
+  else if(PERIODS[5].t.test(p))hit=PERIODS[5];
+  else if(PERIODS[4].t.test(p))hit=PERIODS[4];
+  else if(PERIODS[0].t.test(p))hit=PERIODS[0];
+  return hit||PERIODS[6];
+}
+var ALC={'Grade 1':'#1f4fbf','Grade 2':'#5aa6e8','Grade 3':'#6cc04a','Grade 4':'#f0d43a','Grade 5':'#b98346'};
+var V=[
+ {id:'sm',n:'Scheduled monuments (detecting is a crime)',u:HE+'National_Heritage_List_for_England_NHLE_v02_VIEW/FeatureServer/6',f:'Name,ListEntry,hyperlink',z:10,max:2000,pane:'mon',on:true,
+  style:function(){return{color:'#b3001f',weight:2.5,fillColor:'#e0002f',fillOpacity:.35,dashArray:'6 3'};},
+  pop:function(p){return '<h5>'+esc(p.Name)+'</h5><div class="no">Scheduled monument. No detecting.</div>'+link(p.hyperlink,'Official list entry '+esc(p.ListEntry));}},
+ {id:'aim',n:'Mapped archaeology: cropmarks and earthworks',u:HE+'HE_AIM_data/FeatureServer/0',f:'LAYER,PERIOD,MONUMENT_TYPE,EVIDENCE_1,HE_URL1,project',z:13,max:2000,pane:'arch',on:true,
+  filter:function(ft){return periodOf(ft.properties.PERIOD).on;},
+  style:function(ft){var c=periodOf(ft.properties.PERIOD).c;return{color:c,weight:1.5,fillColor:c,fillOpacity:.55};},
+  pop:function(p){return '<h5>'+esc(tc(p.MONUMENT_TYPE)||'Feature')+'</h5><table><tr><td>Period</td><td>'+esc(tc(p.PERIOD)||'Uncertain')+'</td></tr><tr><td>Form</td><td>'+esc(tc(p.LAYER))+'</td></tr><tr><td>Seen as</td><td>'+esc(tc(p.EVIDENCE_1))+'</td></tr><tr><td>Survey</td><td>'+esc(p.project)+'</td></tr></table>'+link(p.HE_URL1,'Historic England record');}},
+ {id:'aimx',n:'Monument extents from aerial mapping',u:HE+'HE_AIM_data/FeatureServer/1',f:'layer,project,HE_URL1,HER_No',z:12,max:2000,pane:'arch',on:false,
+  style:function(){return{color:'#7b2fbf',weight:1.5,fillColor:'#7b2fbf',fillOpacity:.12};},
+  pop:function(p){return '<h5>Monument extent</h5><table><tr><td>Survey</td><td>'+esc(p.project)+'</td></tr><tr><td>Local record</td><td>'+esc(p.HER_No)+'</td></tr></table>'+link(p.HE_URL1,'Historic England record');}},
+ {id:'aimp',n:'Where aerial mapping has been done',u:HE+'HE_AIM_data/FeatureServer/2',f:'*',z:7,max:2000,pane:'land',on:false,
+  style:function(){return{color:'#7b2fbf',weight:2,fill:false,dashArray:'2 6'};},
+  pop:function(p){var k=Object.keys(p).filter(function(x){return /name|project|title/i.test(x);})[0];return '<h5>Aerial mapping survey</h5>'+esc(k?p[k]:'');}},
+ {id:'bf',n:'Registered battlefields (leave alone)',u:HE+'National_Heritage_List_for_England_NHLE_v02_VIEW/FeatureServer/8',f:'Name,ListEntry,hyperlink',z:9,max:2000,pane:'limits',on:true,
+  style:function(){return{color:'#5b1fa3',weight:2,fillColor:'#5b1fa3',fillOpacity:.15};},
+  pop:function(p){return '<h5>'+esc(p.Name)+'</h5><div class="no">Registered battlefield.</div>'+link(p.hyperlink,'Official list entry');}},
+ {id:'nt',n:'National Trust land (no detecting)',u:'https://services-eu1.arcgis.com/NPIbx47lsIiu2pqz/arcgis/rest/services/National_Trust_Open_Data_Land_Always_Open/FeatureServer/0',f:'Name',z:11,max:1000,pane:'limits',on:false,
+  style:function(){return{color:'#7a1740',weight:1.5,fillColor:'#7a1740',fillOpacity:.25};},
+  pop:function(p){return '<h5>'+esc(p.Name)+'</h5><div class="no">National Trust. No hobby detecting.</div>';}},
+ {id:'sssi',n:'Protected wildlife sites (SSSI)',u:NE+'SSSI_England/FeatureServer/0',f:'NAME',z:11,max:1000,pane:'limits',on:false,
+  style:function(){return{color:'#0b6b3a',weight:1.5,fillColor:'#0b6b3a',fillOpacity:.2};},
+  pop:function(p){return '<h5>'+esc(p.NAME)+'</h5>Site of Special Scientific Interest. Digging needs Natural England consent.';}},
+ {id:'crow',n:'Open access land and commons',u:NE+'CRoW_Act_2000_Access_Layer/FeatureServer/0',f:'Descrip',z:12,max:2000,pane:'limits',on:false,
+  style:function(){return{color:'#a06a00',weight:1,fillColor:'#e2a400',fillOpacity:.2};},
+  pop:function(p){return '<h5>Open access land</h5>'+esc(p.Descrip)+'<br>The right to roam does not include detecting.';}},
+ {id:'alc',n:'Farmland grade (1 to 3 is ploughable)',u:NE+encodeURIComponent('Provisional Agricultural Land Classification (ALC) (England)')+'/FeatureServer/0',f:'ALC_GRADE',z:10,max:1000,pane:'land',on:false,
+  style:function(ft){var c=ALC[ft.properties.ALC_GRADE];return c?{color:c,weight:.5,fillColor:c,fillOpacity:.35}:{color:'#777',weight:.3,fillColor:'#777',fillOpacity:.12};},
+  pop:function(p){return '<h5>'+esc(p.ALC_GRADE)+'</h5>Provisional Agricultural Land Classification.';}}
+];
+V.push(
+ {id:'hf',n:'Hillforts (Atlas of Hillforts)',u:'https://services1.arcgis.com/PTDJItLzolyiewT6/arcgis/rest/services/Atlas_of_Hillforts/FeatureServer/0',f:'*',z:8,max:2000,pane:'mon',on:true,
+  style:function(){return{radius:8,color:'#fff',weight:2,fillColor:'#e08a00',fillOpacity:1};},
+  pop:function(p){var nm=p.Display_Name||p.Site_Name||p.Name||'Hillfort',bands=[];
+    Object.keys(p).forEach(function(k){var m=k.match(/^Dating_Evidence__(.+)$/);if(m&&p[k]&&!/^(no|false|0|unknown)$/i.test(String(p[k])))bands.push(m[1].replace(/___/g,' to ').replace(/_/g,' '));});
+    return '<h5>'+esc(nm)+'</h5><table><tr><td>Dating evidence</td><td>'+esc(bands.join('; ')||'none recorded')+'</td></tr><tr><td>Grid ref</td><td>'+esc(p.NGR)+'</td></tr>'+(p.Scheduled_Monument_Number?'<tr><td>Scheduled</td><td class="no">Yes, '+esc(p.Scheduled_Monument_Number)+'</td></tr>':'')+'</table><div style="color:#56666d;margin-top:4px">Lock and Ralston 2017, Atlas of Hillforts (CC BY-SA)</div>';}},
+ {id:'dmv',n:'Deserted medieval villages (Beresford, approximate)',u:'https://services2.arcgis.com/GTEgXeL0m6EyJsOO/arcgis/rest/services/Lost_Villages/FeatureServer/0',f:'Site_name,Site_type,Presumed_date_of_depopulation,Domesday_reference,Description',z:9,max:2000,pane:'mon',on:false,
+  style:function(){return{radius:6,color:'#fff',weight:2,fillColor:'#0a8f4e',fillOpacity:1};},
+  pop:function(p){return '<h5>'+esc(p.Site_name)+'</h5><table><tr><td>Type</td><td>'+esc(p.Site_type)+'</td></tr><tr><td>Emptied</td><td>'+esc(p.Presumed_date_of_depopulation)+'</td></tr><tr><td>Domesday</td><td>'+esc(p.Domesday_reference)+'</td></tr></table>'+esc(String(p.Description||'').slice(0,300))+'<div style="color:#56666d;margin-top:4px">Position from 1968 grid reference, may be out. &copy; University of Hull (CC BY-NC-SA)</div>';}}
+);
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function tc(s){return s?String(s).toLowerCase().replace(/(^|[\s\/(-])([a-z])/g,function(m,a,b){return a+b.toUpperCase();}):'';}
+function link(u,t){return u&&/^https?:/.test(u)?'<div style="margin-top:6px"><a target="_blank" rel="noopener" href="'+esc(u)+'">'+t+'</a></div>':'';}
+
+V.forEach(function(v){
+  v.feats=[];v.tok=0;v.box=null;v.state='';
+  v.layer=L.geoJSON(null,{pane:v.pane,renderer:canvas,style:v.style,filter:v.filter,pointToLayer:function(ft,ll){return L.circleMarker(ll,Object.assign({radius:7,pane:v.pane,renderer:canvas},v.style(ft)));},
+    onEachFeature:function(ft,l){l.bindPopup(function(){return v.pop(ft.properties||{});},{maxWidth:260});}});
+  if(v.on||TEST)v.layer.addTo(map);
+});
+function redraw(v){v.layer.clearLayers();v.layer.addData({type:'FeatureCollection',features:v.feats});}
+function load(v){
+  if(!map.hasLayer(v.layer))return;
+  var z=map.getZoom();
+  if(z<v.z){v.layer.clearLayers();v.feats=[];v.box=null;v.state='zoom';status();return;}
+  var b=map.getBounds();
+  if(v.box&&v.box.contains(b)&&z<=v.boxZ+2&&v.state==='ok')return;
+  var p=b.pad(0.25),tok=++v.tok,tol=(360/(256*Math.pow(2,z)))*1.5;
+  v.state='loading';status();
+  var env=[p.getWest(),p.getSouth(),p.getEast(),p.getNorth()].map(function(n){return n.toFixed(5);}).join(',');
+  var feats=[],more=false;
+  function page(off,n){
+    var u=v.u+'/query?where=1%3D1&geometry='+env+'&geometryType=esriGeometryEnvelope&inSR=4326&spatialRel=esriSpatialRelIntersects&outFields='+encodeURIComponent(v.f)+'&outSR=4326&f=geojson&geometryPrecision=6&maxAllowableOffset='+tol.toFixed(7)+'&resultOffset='+off+'&resultRecordCount='+v.max;
+    return fetch(u).then(function(r){return r.json();}).then(function(j){
+      if(tok!==v.tok)return null;
+      if(j.error)throw new Error(j.error.message||'service error');
+      var fs=j.features||[];feats=feats.concat(fs);
+      var ex=(j.properties&&j.properties.exceededTransferLimit)||j.exceededTransferLimit;
+      if(ex&&fs.length&&n<5)return page(off+fs.length,n+1);
+      more=!!ex;return true;
+    });
+  }
+  page(0,0).then(function(ok){
+    if(!ok)return;
+    v.feats=feats;v.box=p;v.boxZ=z;v.state=more?'partial':'ok';redraw(v);status();
+  }).catch(function(e){if(tok===v.tok){v.state='err';v.err=String(e.message||e);status();}});
+}
+function loadAll(){V.forEach(load);osmLoad();}
+function status(){
+  document.getElementById('z').textContent=map.getZoom();
+  var parts=[],dbg={};
+  V.forEach(function(v){
+    if(!map.hasLayer(v.layer))return;
+    var short=v.n.split(/[:(]/)[0].trim();
+    dbg[v.id]=v.state+':'+v.feats.length;
+    if(v.state==='zoom')parts.push(short+': zoom in to '+v.z);
+    else if(v.state==='loading')parts.push(short+': loading');
+    else if(v.state==='err')parts.push(short+': not available just now');
+    else if(v.state==='partial')parts.push(short+': '+v.feats.length+'+ (zoom in for all)');
+    else if(v.state==='ok')parts.push(short+': '+v.feats.length);
+  });
+  if(map.hasLayer(OSM.layer)){dbg.osm=OSM.state+':'+OSM.feats.length;
+    parts.push('OpenStreetMap sites: '+(OSM.state==='zoom'?'zoom in to '+OSM.z:OSM.state==='loading'?'loading':OSM.state==='err'?'not available just now':OSM.feats.length));}
+  if(typeof GS!=='undefined'&&map.hasLayer(GS.layer)){dbg.gs=GS.state+':'+GS.n;
+    parts.unshift('Good spots: '+(GS.state==='zoom'?'zoom in to '+GS.z:GS.state==='loading'?'working it out':GS.n+' squares'+(GS.miss?' (some data missing, try again)':'')));}
+  document.getElementById('msg').textContent=parts.join(' · ');
+  document.getElementById('dbg').textContent=JSON.stringify(dbg);
+}
+map.on('moveend',function(){loadAll();var c=map.getCenter();try{history.replaceState(null,'','#'+c.lat.toFixed(5)+','+c.lng.toFixed(5)+','+map.getZoom());}catch(e){}});
+map.on('overlayadd',function(e){V.forEach(function(v){if(v.layer===e.layer){v.box=null;load(v);}});if(e.layer===OSM.layer){OSM.box=null;osmLoad();}status();});
+map.on('overlayremove',status);
+
+/* ---------- OpenStreetMap archaeology (live via Overpass) ---------- */
+var OSM={z:11,state:'',feats:[],box:null,tok:0,eps:['https://overpass.atownsend.org.uk/api/interpreter','https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter']};
+function osmPeriod(t){var s=[t['historic:civilization'],t['historic:period'],t['historic:era'],t.archaeological_site,t.site_type,t.historic,t.fortification_type].join(' ').toUpperCase().replace(/[-_]/g,' ');
+  if(/ROMAN/.test(s))return PERIODS[2];if(/CELTIC|IRON AGE|HILL ?FORT/.test(s))return PERIODS[1];if(/SAXON|EARLY MEDIEVAL/.test(s))return PERIODS[3];
+  if(/BRONZE|NEOLITHIC|PREHISTORIC|TUMULUS|MEGALITH|STONE AGE/.test(s))return PERIODS[0];if(/MEDIEVAL|MOTTE|CASTLE|MOAT/.test(s))return PERIODS[4];return PERIODS[6];}
+OSM.layer=L.geoJSON(null,{pane:'arch',renderer:canvas,
+  style:function(ft){var c=osmPeriod(ft.properties).c;return{color:c,weight:ft.geometry.type==='LineString'?4:2,fillColor:c,fillOpacity:.3,dashArray:ft.geometry.type==='LineString'?'10 6':null};},
+  pointToLayer:function(ft,ll){return L.circleMarker(ll,{radius:6,pane:'arch',renderer:canvas,color:'#17242b',weight:1.5,fillColor:osmPeriod(ft.properties).c,fillOpacity:1});},
+  onEachFeature:function(ft,l){l.bindPopup(function(){var t=ft.properties,k=['archaeological_site','site_type','historic:civilization','historic:period','start_date','description','heritage'],h='<h5>'+esc(t.name||tc(String(t.archaeological_site||t.site_type||t.historic||'Site').replace(/_/g,' ')))+'</h5><table>';
+    k.forEach(function(x){if(t[x])h+='<tr><td>'+esc(x.replace('historic:','').replace(/_/g,' '))+'</td><td>'+esc(String(t[x]).replace(/_/g,' '))+'</td></tr>';});
+    return h+'</table>'+(t.wikipedia?link('https://en.wikipedia.org/wiki/'+encodeURIComponent(String(t.wikipedia).replace(/^en:/,'')),'Wikipedia'):'')+'<div style="color:#56666d;margin-top:4px">&copy; OpenStreetMap contributors</div>';},{maxWidth:260});}});
+function osmLoad(){
+  if(!map.hasLayer(OSM.layer))return;
+  var z=map.getZoom();
+  if(z<OSM.z){OSM.layer.clearLayers();OSM.feats=[];OSM.box=null;OSM.state='zoom';status();return;}
+  var b=map.getBounds();if(OSM.box&&OSM.box.contains(b)&&OSM.state==='ok')return;
+  var p=b.pad(0.3),tok=++OSM.tok,bb='('+[p.getSouth(),p.getWest(),p.getNorth(),p.getEast()].map(function(n){return n.toFixed(4);}).join(',')+')';
+  var q='[out:json][timeout:25];(nwr["historic"="archaeological_site"]'+bb+';nwr["historic"="tumulus"]'+bb+';way["historic"="roman_road"]'+bb+';way["roman_road"="yes"]'+bb+';);out geom tags 1500;';
+  OSM.state='loading';status();
+  function attempt(i){
+    var ac=new AbortController(),tm=setTimeout(function(){ac.abort();},15000);
+    return fetch(OSM.eps[i],{method:'POST',signal:ac.signal,headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'data='+encodeURIComponent(q)}).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();}).then(function(j){clearTimeout(tm);return j;})
+      .catch(function(e){if(i+1<OSM.eps.length)return attempt(i+1);throw e;});
+  }
+  attempt(0).then(function(j){
+    if(tok!==OSM.tok)return;
+    var fs=[];(j.elements||[]).forEach(function(e){var g=null;
+      if(e.type==='node')g={type:'Point',coordinates:[e.lon,e.lat]};
+      else if(e.type==='way'&&e.geometry){var c=e.geometry.map(function(n){return[n.lon,n.lat];});var closed=c.length>3&&c[0][0]===c[c.length-1][0]&&c[0][1]===c[c.length-1][1];g=closed?{type:'Polygon',coordinates:[c]}:{type:'LineString',coordinates:c};}
+      else if(e.bounds)g={type:'Point',coordinates:[(e.bounds.minlon+e.bounds.maxlon)/2,(e.bounds.minlat+e.bounds.maxlat)/2]};
+      if(g)fs.push({type:'Feature',geometry:g,properties:e.tags||{}});});
+    OSM.feats=fs;OSM.box=p;OSM.state='ok';OSM.layer.clearLayers();OSM.layer.addData({type:'FeatureCollection',features:fs});status();
+  }).catch(function(e){if(tok===OSM.tok){OSM.state='err';status();}});
+}
+OSM.layer.addTo(map);
+
+/* ---------- Good spots: scored from the layers above ---------- */
+var GS={layer:L.layerGroup(),tok:0,state:'',n:0,z:13,miss:0,timer:null};
+var GW=[
+ {k:'road',n:'Roman road',w:3,s:250},
+ {k:'aim',n:'Mapped cropmark or earthwork',w:3,s:300},
+ {k:'osm',n:'Recorded site or barrow',w:2,s:400},
+ {k:'hf',n:'Hillfort',w:2,s:1500},
+ {k:'sm',n:'Scheduled monument',w:2,s:500},
+ {k:'dmv',n:'Deserted medieval village (approximate)',w:2,s:600}];
+var GX=['','scheduled monument','registered battlefield','National Trust land','protected wildlife site','open access land or common'];
+function vById(id){return V.filter(function(v){return v.id===id;})[0];}
+function arcGet(v,p,z){
+  if(v.box&&v.box.contains(p)&&v.state==='ok')return Promise.resolve(v.feats);
+  if(v.gBox&&v.gBox.contains(p))return Promise.resolve(v.gFeats);
+  var q=p.pad(0.15),tol=(360/(256*Math.pow(2,z)))*2,feats=[];
+  var env=[q.getWest(),q.getSouth(),q.getEast(),q.getNorth()].map(function(n){return n.toFixed(5);}).join(',');
+  function page(off,n){
+    var u=v.u+'/query?where=1%3D1&geometry='+env+'&geometryType=esriGeometryEnvelope&inSR=4326&spatialRel=esriSpatialRelIntersects&outFields='+encodeURIComponent(v.f)+'&outSR=4326&f=geojson&geometryPrecision=6&maxAllowableOffset='+tol.toFixed(7)+'&resultOffset='+off+'&resultRecordCount='+v.max;
+    return fetch(u).then(function(r){return r.json();}).then(function(j){
+      if(j.error)throw new Error('service');
+      var fs=j.features||[];feats=feats.concat(fs);
+      var ex=(j.properties&&j.properties.exceededTransferLimit)||j.exceededTransferLimit;
+      if(ex&&fs.length&&n<6)return page(off+fs.length,n+1);
+    });
+  }
+  return page(0,0).then(function(){v.gBox=q;v.gFeats=feats;return feats;});
+}
+function osmGet(p){
+  if(OSM.box&&OSM.box.contains(p)&&OSM.state==='ok')return Promise.resolve(OSM.feats);
+  if(OSM.gBox&&OSM.gBox.contains(p))return Promise.resolve(OSM.gFeats);
+  var q=p.pad(0.15),bb='('+[q.getSouth(),q.getWest(),q.getNorth(),q.getEast()].map(function(n){return n.toFixed(4);}).join(',')+')';
+  var ql='[out:json][timeout:25];(nwr["historic"="archaeological_site"]'+bb+';nwr["historic"="tumulus"]'+bb+';way["historic"="roman_road"]'+bb+';way["roman_road"="yes"]'+bb+';);out geom tags 1500;';
+  function attempt(i){
+    var ac=new AbortController(),tm=setTimeout(function(){ac.abort();},15000);
+    return fetch(OSM.eps[i],{method:'POST',signal:ac.signal,headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'data='+encodeURIComponent(ql)}).then(function(r){if(!r.ok)throw new Error('HTTP');return r.json();}).then(function(j){clearTimeout(tm);return j;})
+      .catch(function(e){if(i+1<OSM.eps.length)return attempt(i+1);throw e;});
+  }
+  return attempt(0).then(function(j){
+    var fs=[];(j.elements||[]).forEach(function(e){var g=null;
+      if(e.type==='node')g={type:'Point',coordinates:[e.lon,e.lat]};
+      else if(e.type==='way'&&e.geometry)g={type:'LineString',coordinates:e.geometry.map(function(n){return[n.lon,n.lat];})};
+      else if(e.bounds)g={type:'Point',coordinates:[(e.bounds.minlon+e.bounds.maxlon)/2,(e.bounds.minlat+e.bounds.maxlat)/2]};
+      if(g)fs.push({type:'Feature',geometry:g,properties:e.tags||{}});});
+    OSM.gBox=q;OSM.gFeats=fs;return fs;});
+}
+function gsRun(){
+  if(!map.hasLayer(GS.layer))return;
+  var z=map.getZoom();
+  if(z<GS.z){GS.layer.clearLayers();GS.state='zoom';GS.tok++;status();return;}
+  var b=map.getBounds(),tok=++GS.tok,q=b.pad(0.35),miss=0;
+  GS.state='loading';status();
+  var ids=['sm','bf','nt','sssi','crow','alc','aim','hf','dmv'];
+  var jobs=ids.map(function(id){return arcGet(vById(id),q,z).catch(function(){miss++;return [];});});
+  jobs.push(osmGet(q).catch(function(){miss++;return [];}));
+  Promise.all(jobs).then(function(r){
+    if(tok!==GS.tok)return;
+    var D={};ids.forEach(function(id,i){D[id]=r[i];});D.osm=r[r.length-1];
+    gsDraw(b,z,D);GS.miss=miss;GS.state='ok';status();
+  });
+}
+function gsDraw(b,z,D){
+  var size=z>=15?100:z===14?150:200;
+  var lat0=b.getSouth(),lon0=b.getWest(),mLat=111320,mLon=111320*Math.cos(b.getCenter().lat*Math.PI/180);
+  var dLat=size/mLat,dLon=size/mLon,ny=Math.ceil((b.getNorth()-lat0)/dLat),nx=Math.ceil((b.getEast()-lon0)/dLon),N=nx*ny;
+  var excl=new Uint8Array(N),grade=new Uint8Array(N);
+  function inRing(x,y,r){var c=false;for(var i=0,j=r.length-1;i<r.length;j=i++){var a=r[i],k=r[j];if((a[1]>y)!==(k[1]>y)&&x<(k[0]-a[0])*(y-a[1])/(k[1]-a[1])+a[0])c=!c;}return c;}
+  function polys(g){return !g?[]:g.type==='Polygon'?[g.coordinates]:g.type==='MultiPolygon'?g.coordinates:[];}
+  function paint(g,fn,edges){
+    polys(g).forEach(function(rings){var o=rings[0];if(!o||o.length<3)return;
+      var x0=1e9,x1=-1e9,y0=1e9,y1=-1e9;o.forEach(function(c){if(c[0]<x0)x0=c[0];if(c[0]>x1)x1=c[0];if(c[1]<y0)y0=c[1];if(c[1]>y1)y1=c[1];
+        if(edges){var ex=Math.floor((c[0]-lon0)/dLon),ey=Math.floor((c[1]-lat0)/dLat);if(ex>=0&&ex<nx&&ey>=0&&ey<ny)fn(ey*nx+ex);}});
+      var ix0=Math.max(0,Math.floor((x0-lon0)/dLon)),ix1=Math.min(nx-1,Math.floor((x1-lon0)/dLon)),iy0=Math.max(0,Math.floor((y0-lat0)/dLat)),iy1=Math.min(ny-1,Math.floor((y1-lat0)/dLat));
+      for(var iy=iy0;iy<=iy1;iy++)for(var ix=ix0;ix<=ix1;ix++){var cx=lon0+(ix+.5)*dLon,cy=lat0+(iy+.5)*dLat;
+        if(!inRing(cx,cy,o))continue;var hole=false;for(var h=1;h<rings.length;h++){if(inRing(cx,cy,rings[h])){hole=true;break;}}
+        if(!hole)fn(iy*nx+ix);}});
+  }
+  [['sm',1],['bf',2],['nt',3],['sssi',4],['crow',5]].forEach(function(e){D[e[0]].forEach(function(ft){paint(ft.geometry,function(i){if(!excl[i])excl[i]=e[1];},true);});});
+  D.alc.forEach(function(ft){var a=String(ft.properties.ALC_GRADE||''),m=a.match(/Grade (\d)/),g=m?+m[1]:9;paint(ft.geometry,function(i){grade[i]=g;},false);});
+  var dist={};GW.forEach(function(c){dist[c.k]=new Float32Array(N).fill(1e9);});
+  function pts(g,out){
+    function add(c){out.push((c[0]-lon0)*mLon,(c[1]-lat0)*mLat);}
+    function line(cs){for(var i=0;i<cs.length;i++){add(cs[i]);if(i+1<cs.length){var ax=(cs[i+1][0]-cs[i][0])*mLon,ay=(cs[i+1][1]-cs[i][1])*mLat,n=Math.min(400,Math.floor(Math.sqrt(ax*ax+ay*ay)/size));
+      for(var k=1;k<=n;k++)add([cs[i][0]+(cs[i+1][0]-cs[i][0])*k/(n+1),cs[i][1]+(cs[i+1][1]-cs[i][1])*k/(n+1)]);}}}
+    if(!g)return;
+    if(g.type==='Point')add(g.coordinates);else if(g.type==='MultiPoint')g.coordinates.forEach(add);
+    else if(g.type==='LineString')line(g.coordinates);else if(g.type==='MultiLineString')g.coordinates.forEach(line);
+    else polys(g).forEach(function(r){r.forEach(line);});
+  }
+  function splat(feats,cls){var arr=dist[cls.k],R=cls.s*3,out=[];feats.forEach(function(ft){pts(ft.geometry,out);});
+    for(var i=0;i<out.length;i+=2){var x=out[i],y=out[i+1];
+      var ix0=Math.max(0,Math.floor((x-R)/size)),ix1=Math.min(nx-1,Math.floor((x+R)/size)),iy0=Math.max(0,Math.floor((y-R)/size)),iy1=Math.min(ny-1,Math.floor((y+R)/size));
+      for(var iy=iy0;iy<=iy1;iy++)for(var ix=ix0;ix<=ix1;ix++){var dx=(ix+.5)*size-x,dy=(iy+.5)*size-y,d=Math.sqrt(dx*dx+dy*dy),j=iy*nx+ix;if(d<arr[j])arr[j]=d;}}}
+  function cls(k){return GW.filter(function(c){return c.k===k;})[0];}
+  function isRoad(t){return t.historic==='roman_road'||t.roman_road==='yes';}
+  splat(D.osm.filter(function(f){return isRoad(f.properties);}),cls('road'));
+  splat(D.osm.filter(function(f){return !isRoad(f.properties);}),cls('osm'));
+  splat(D.aim.filter(function(f){return periodOf(f.properties.PERIOD).k!=='pm';}),cls('aim'));
+  splat(D.hf,cls('hf'));splat(D.sm,cls('sm'));splat(D.dmv,cls('dmv'));
+  var cells=[];
+  for(var i=0;i<N;i++){if(excl[i])continue;var g=grade[i],mult=g>=1&&g<=3?1:g===4?.7:g===5?.4:g===9?0:.6;if(!mult)continue;
+    var s=0;GW.forEach(function(c){var d=dist[c.k][i];if(d<c.s*3)s+=c.w*Math.exp(-d/c.s);});s*=mult;if(s>=2)cells.push([i,s]);}
+  if(cells.length>3500){cells.sort(function(a,b){return b[1]-a[1];});cells=cells.slice(0,3500);}
+  GS.layer.clearLayers();GS.n=cells.length;
+  cells.forEach(function(c){var i=c[0],s=c[1],ix=i%nx,iy=(i-ix)/nx,band=s>=5?3:s>=3.5?2:1;
+    var r=L.rectangle([[lat0+iy*dLat,lon0+ix*dLon],[lat0+(iy+1)*dLat,lon0+(ix+1)*dLon]],{renderer:canvas,stroke:band===3,color:'#8a6d00',weight:1,fillColor:'#ffe600',fillOpacity:band===3?.7:band===2?.5:.3});
+    r.bindPopup(function(){var why=[];GW.forEach(function(k){var d=dist[k.k][i];if(d<k.s*3)why.push([k.w*Math.exp(-d/k.s),k.n+' about '+(d<50?'under 50':Math.round(d/10)*10)+' m away']);});
+      why.sort(function(a,b){return b[0]-a[0];});var g=grade[i];
+      var h='<h5>'+(band===3?'Very promising':band===2?'Promising':'Worth a look')+'</h5><table>';
+      why.forEach(function(w){h+='<tr><td>Near</td><td>'+esc(w[1])+'</td></tr>';});
+      h+='<tr><td>Land</td><td>'+(g>=1&&g<=5?'Farmland grade '+g+(g<=3?' (ploughable)':' (poorer)'):'Grade not mapped')+'</td></tr></table>';
+      if(dist.sm[i]<300)h+='<div class="no" style="margin-top:6px">A scheduled monument is close. Stay outside its boundary.</div>';
+      return h+'<div style="margin-top:6px">Not on any no-go layer on this map. You still need the landowner&rsquo;s written permission.</div>';},{maxWidth:260});
+    r.addTo(GS.layer);r.bringToBack();});
+}
+function gsKick(){clearTimeout(GS.timer);GS.timer=setTimeout(gsRun,500);}
+map.on('moveend',gsKick);
+map.on('overlayadd',function(e){if(e.layer===GS.layer)gsRun();});
+if(TEST)GS.layer.addTo(map);
+
+/* ---------- other overlays ---------- */
+var ring=L.circle(HOME,{radius:80467,color:'#17242b',weight:2,dashArray:'8 6',fill:false,interactive:false});
+var finds=L.layerGroup();
+var overlays={};
+overlays['Good spots: promising and not ruled out (zoom 13+)']=GS.layer;
+V.slice(0,2).forEach(function(v){overlays[v.n]=v.layer;});
+overlays['Old map on top: OS six-inch (1888-1913)']=six;
+overlays['Old map on top: OS 25-inch (1890s-1910s)']=t25;
+overlays['LiDAR ground relief (1 m)']=lidar;
+overlays['Geology: gravels, alluvium and other surface deposits (zoom 13+)']=geoS;
+overlays['Geology: bedrock (zoom 13+)']=geoB;
+overlays['Soil texture: sand, loam, clay']=soilT;
+overlays['Soil lime content (chalky or acid)']=soilL;
+overlays['Soil acidity, broad picture only']=soilP;
+overlays['Archaeological sites, barrows and Roman roads (OpenStreetMap)']=OSM.layer;
+V.slice(2).forEach(function(v){overlays[v.n]=v.layer;});
+overlays['50 miles from Woking']=ring;
+overlays['Your finds file']=finds;
+L.control.layers(base,overlays,{collapsed:true,position:'topright'}).addTo(map);
+L.control.scale({imperial:true,metric:true,position:'bottomright'}).addTo(map);
+
+/* ---------- legend, period filter, tools ---------- */
+var Legend=L.Control.extend({options:{position:'topleft'},onAdd:function(){
+  var d=L.DomUtil.create('div','panel');
+  var h='<details'+(window.innerWidth>700?' open':'')+'><summary>Key and tools</summary><h4 style="margin-top:6px">Mapped archaeology by period</h4>';
+  PERIODS.forEach(function(p){h+='<label class="row"><input type="checkbox" data-p="'+p.k+'"'+(p.on?' checked':'')+'><i class="sw" style="background:'+p.c+'"></i>'+p.n+'</label>';});
+  h+='<div class="row"><i class="sw" style="background:#ffe600"></i>Good spot (deeper yellow is better)</div>';
+  h+='<div class="row"><i class="sw" style="background:#e0002f;opacity:.6"></i>Scheduled monument</div>';
+  h+='<div class="row"><i class="sw" style="background:#e08a00;border-radius:50%;border:2px solid #fff;outline:1px solid #999"></i>Hillfort</div>';
+  h+='<div class="row"><i class="sw" style="background:#0a8f4e;border-radius:50%;border:2px solid #fff;outline:1px solid #999"></i>Deserted medieval village</div>';
+  h+='<div class="row"><i class="sw" style="background:#5b1fa3;opacity:.4"></i>Registered battlefield</div>';
+  h+='<div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap"><button id="loc">Where am I</button><button id="csv">Load finds file</button><button id="key">OS key</button><button id="gnd">Ground here</button><button id="good">Good spots</button></div>';
+  h+='<input id="file" type="file" accept=".csv,text/csv" hidden>';
+  h+='<small>Blank ground is not proof of nothing. Switch on &ldquo;Where aerial mapping has been done&rdquo; to see what was surveyed. Good spots are squares near recorded sites and Roman roads, on farmland, and off every no-go layer here. They are a guide, not permission. Tap any shape for its record. For rock and soil, press Ground here then tap the map, or long-press any spot.</small></details>';
+  d.innerHTML=h;L.DomEvent.disableClickPropagation(d);L.DomEvent.disableScrollPropagation(d);return d;}});
+map.addControl(new Legend());
+document.querySelectorAll('input[data-p]').forEach(function(cb){cb.addEventListener('change',function(){
+  PERIODS.forEach(function(p){if(p.k===cb.getAttribute('data-p'))p.on=cb.checked;});redraw(V[1]);OSM.layer.clearLayers();OSM.layer.addData({type:'FeatureCollection',features:OSM.feats.filter(function(f){return osmPeriod(f.properties).on;})});});});
+var me=null;
+document.getElementById('loc').addEventListener('click',function(){map.locate({setView:true,maxZoom:17,enableHighAccuracy:true});});
+map.on('locationfound',function(e){if(me)map.removeLayer(me);me=L.circleMarker(e.latlng,{radius:8,color:'#fff',weight:3,fillColor:'#0a66ff',fillOpacity:1}).addTo(map);});
+map.on('locationerror',function(){document.getElementById('msg').textContent='Location not available. Allow location for this page.';});
+document.getElementById('key').addEventListener('click',function(){
+  var box=document.createElement('div');box.className='panel';box.style.cssText='position:absolute;z-index:2000;left:50%;top:30%;transform:translateX(-50%);max-width:300px';
+  box.innerHTML='<h4>Modern Ordnance Survey layer</h4><small>Free key from osdatahub.os.uk (OS Maps API). Paste it here and reload.</small><div class="row"><input id="kv" style="flex:1;padding:6px" value="'+esc(osKey)+'"></div><div class="row"><button id="ks">Save and reload</button><button id="kc">Cancel</button></div>';
+  document.body.appendChild(box);
+  document.getElementById('kc').onclick=function(){box.remove();};
+  document.getElementById('ks').onclick=function(){try{localStorage.setItem('osKey',document.getElementById('kv').value.trim());}catch(e){}location.reload();};
+});
+var goodBtn=document.getElementById('good');
+goodBtn.addEventListener('click',function(){if(map.hasLayer(GS.layer)){map.removeLayer(GS.layer);goodBtn.style.background='#fff';status();}else{GS.layer.addTo(map);goodBtn.style.background='#ffe600';gsRun();}});
+/* ground query: rock and soil at a point, from the British Geological Survey */
+var gmode=false,gbtn=document.getElementById('gnd');
+gbtn.addEventListener('click',function(){gmode=!gmode;gbtn.style.background=gmode?'#ffe08a':'#fff';document.getElementById('msg').textContent=gmode?'Tap the map to read the rock and soil at that spot.':'';});
+function gfi(u,layer,ll){
+  var p=L.CRS.EPSG3857.project(ll),d=50;
+  var q=u+'?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetFeatureInfo&STYLES=&SRS=EPSG:3857&WIDTH=101&HEIGHT=101&BBOX='+[p.x-d,p.y-d,p.x+d,p.y+d].map(function(n){return n.toFixed(1);}).join(',')+'&X=50&Y=50&FEATURE_COUNT=3&INFO_FORMAT='+encodeURIComponent('application/geo+json')+'&LAYERS='+layer+'&QUERY_LAYERS='+layer;
+  return fetch(q).then(function(r){return r.json();}).then(function(j){return (j.features||[]).map(function(f){return f.properties||{};});}).catch(function(){return null;});
+}
+function ground(ll){
+  var pop=L.popup({maxWidth:270}).setLatLng(ll).setContent('Reading the ground&hellip;').openOn(map);
+  Promise.all([gfi(BGS,'BGS.50k.Bedrock',ll),gfi(BGS,'BGS.50k.Superficial.deposits',ll),gfi(UKSO,'Parent.Material.Soil.texture.simple',ll)]).then(function(r){
+    var b=r[0],s=r[1],t=r[2],h='<h5>Ground at this spot</h5><table>';
+    function row(k,v){return '<tr><td>'+k+'</td><td>'+esc(v)+'</td></tr>';}
+    if(b===null)h+=row('Bedrock','not available just now');
+    else if(b.length)h+=row('Bedrock',b[0].LEX_RCS_D)+row('Age',[b[0].MAX_PERIOD,b[0].MAX_TIME_D].filter(Boolean).join(', '))+row('Laid down in',b[0].SETTING_D);
+    else h+=row('Bedrock','none mapped here');
+    if(s===null)h+=row('Surface deposit','not available just now');
+    else h+=row('Surface deposit',s.length?s.map(function(x){return x.LEX_RCS_D;}).join('; '):'none mapped (bedrock at surface)');
+    var note='';
+    if(t===null)h+=row('Soil','not available just now');
+    else if(t.length){var o=t[0];h+=row('Soil texture',tc(o.SIMPLE_TEX))+row('Parent material',tc(o.ESB_DESC))+row('Soil depth',tc(o.SOIL_DEPTH))+row('Lime content',tc(o.CACO3_RANK));
+      var lime=String(o.CACO3_RANK||'').toUpperCase(),tex=String(o.SIMPLE_TEX||'').toUpperCase();
+      if(lime==='NONE'&&/SAND/.test(tex))note='Lime-free sand. Usually acid: copper and iron survive badly, and early farming settlement was thin.';
+      else if(/HIGH/.test(lime))note='Lime-rich ground. Metal generally survives well.';
+      else if(/GRAVEL/.test(String(o.ESB_DESC||'').toUpperCase()))note='Free-draining gravel, the kind of ground early farmers favoured.';}
+    else h+=row('Soil','none mapped here');
+    h+='</table>'+(note?'<div style="margin-top:6px">'+note+'</div>':'')+'<div style="margin-top:6px;color:#56666d">'+ll.lat.toFixed(5)+', '+ll.lng.toFixed(5)+' · British Geological Survey</div>';
+    pop.setContent(h);
+    document.getElementById('dbg').setAttribute('data-ground',h.replace(/<[^>]+>/g,' ').slice(0,300));
+  });
+}
+map.on('contextmenu',function(e){ground(e.latlng);});
+map.on('click',function(e){if(gmode){setTimeout(function(){ground(e.latlng);},0);}});
+if(TEST)setTimeout(function(){ground(L.latLng(51.335,-0.545));},1500);
+/* finds file: any CSV with latitude and longitude columns (e.g. a Portable Antiquities Scheme export or your own log) */
+document.getElementById('csv').addEventListener('click',function(){document.getElementById('file').click();});
+document.getElementById('file').addEventListener('change',function(){
+  var f=this.files[0];if(!f)return;var rd=new FileReader();
+  rd.onload=function(){var n=plotCsv(String(rd.result));document.getElementById('msg').textContent=n?('Plotted '+n+' finds from '+f.name):'No latitude and longitude columns found in '+f.name;};
+  rd.readAsText(f);});
+function parseCsv(t){var rows=[],row=[],cur='',q=false;for(var i=0;i<t.length;i++){var c=t[i];
+  if(q){if(c==='"'){if(t[i+1]==='"'){cur+='"';i++;}else q=false;}else cur+=c;}
+  else if(c==='"')q=true;else if(c===','){row.push(cur);cur='';}
+  else if(c==='\n'||c==='\r'){if(c==='\r'&&t[i+1]==='\n')i++;row.push(cur);cur='';if(row.length>1||row[0]!=='')rows.push(row);row=[];}
+  else cur+=c;}
+  if(cur!==''||row.length){row.push(cur);rows.push(row);}return rows;}
+function plotCsv(t){
+  var rows=parseCsv(t);if(rows.length<2)return 0;
+  var hd=rows[0].map(function(h){return h.trim().toLowerCase();});
+  function col(names){for(var i=0;i<names.length;i++){var k=hd.indexOf(names[i]);if(k>=0)return k;}return -1;}
+  var la=col(['fourfigurelat','latitude','lat','declat']),lo=col(['fourfigurelon','longitude','lon','lng','long','declong']);
+  if(la<0||lo<0)return 0;
+  var pe=col(['broadperiod','period','periodfromname']),ob=col(['objecttype','object type','object','type']),id=col(['old_findid','findid','id']);
+  finds.clearLayers();var n=0,pts=[];
+  rows.slice(1).forEach(function(r){var a=parseFloat(r[la]),o=parseFloat(r[lo]);if(!isFinite(a)||!isFinite(o))return;
+    var P=periodOf(pe>=0?r[pe]:'');
+    L.circleMarker([a,o],{radius:6,color:'#fff',weight:1.5,fillColor:P.c,fillOpacity:.9,pane:'mon'}).bindPopup('<h5>'+esc(ob>=0?tc(r[ob]):'Find')+'</h5>'+esc(pe>=0?tc(r[pe]):'')+(id>=0?'<br>'+esc(r[id]):'')).addTo(finds);
+    pts.push([a,o]);n++;});
+  if(n){finds.addTo(map);map.fitBounds(pts,{maxZoom:14});}
+  return n;}
+
+loadAll();status();
+if(TEST){setTimeout(function(){var d=document.getElementById('dbg');d.hidden=false;var tiles=document.querySelectorAll('img.leaflet-tile-loaded').length;d.textContent='TESTRESULT '+d.textContent+' tilesLoaded='+tiles;document.title=d.textContent;},22000);}
+</script>
+</body>
+</html>
